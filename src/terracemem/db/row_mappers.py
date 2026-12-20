@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from datetime import datetime
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -32,7 +33,7 @@ def as_int(val: object, *, default: int = 0) -> int:
         return int(val)
     if isinstance(val, int):
         return val
-    if isinstance(val, (float, str)):
+    if isinstance(val, (float, Decimal, str)):
         return int(val)
     raise TypeError(f"Expected integer column, got {type(val).__name__}")
 
@@ -48,7 +49,7 @@ def as_float(val: object, *, default: float = 0.0) -> float:
     """Decode a float/numeric column value."""
     if val is None:
         return default
-    if isinstance(val, (int, float, str)):
+    if isinstance(val, (int, float, Decimal, str)):
         return float(val)
     raise TypeError(f"Expected float column, got {type(val).__name__}")
 

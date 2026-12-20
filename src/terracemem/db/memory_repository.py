@@ -560,8 +560,12 @@ class PostgresMemoryRepository:
                         source_seq_from, source_seq_to, created_at,
                         CASE
                             WHEN embedding IS NOT NULL
-                            THEN GREATEST(0.0, 1.0 - (embedding <=> %(query_vec)s::halfvec))
-                            ELSE 0.3
+                            THEN GREATEST(
+                                0.0::double precision,
+                                1.0::double precision
+                                    - (embedding <=> %(query_vec)s::halfvec)
+                            )
+                            ELSE 0.3::double precision
                         END AS sim
                     FROM episodic_memories
                     WHERE tenant_id = %(tenant_id)s
@@ -831,8 +835,12 @@ class PostgresMemoryRepository:
                     SELECT {_SEMANTIC_COLS},
                         CASE
                             WHEN embedding IS NOT NULL
-                            THEN GREATEST(0.0, 1.0 - (embedding <=> %(query_vec)s::halfvec))
-                            ELSE 0.4
+                            THEN GREATEST(
+                                0.0::double precision,
+                                1.0::double precision
+                                    - (embedding <=> %(query_vec)s::halfvec)
+                            )
+                            ELSE 0.4::double precision
                         END AS sim
                     FROM semantic_memories
                     WHERE tenant_id = %(tenant_id)s

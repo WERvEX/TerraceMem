@@ -66,8 +66,10 @@ fused AS (
         COALESCE(d.id, l.id) AS chunk_id,
         d.rank_pos AS dense_rank,
         l.rank_pos AS lexical_rank,
-        COALESCE(1.0 / (%(rrf_k)s + d.rank_pos), 0.0)
-            + COALESCE(1.0 / (%(rrf_k)s + l.rank_pos), 0.0) AS rrf_score
+        (
+            COALESCE(1.0 / (%(rrf_k)s + d.rank_pos), 0.0)
+            + COALESCE(1.0 / (%(rrf_k)s + l.rank_pos), 0.0)
+        )::double precision AS rrf_score
     FROM dense_hits d
     FULL OUTER JOIN lexical_hits l ON d.id = l.id
 )
@@ -121,8 +123,10 @@ fused AS (
         COALESCE(d.id, l.id) AS chunk_id,
         d.rank_pos AS dense_rank,
         l.rank_pos AS lexical_rank,
-        COALESCE(1.0 / (%(rrf_k)s + d.rank_pos), 0.0)
-            + COALESCE(1.0 / (%(rrf_k)s + l.rank_pos), 0.0) AS rrf_score
+        (
+            COALESCE(1.0 / (%(rrf_k)s + d.rank_pos), 0.0)
+            + COALESCE(1.0 / (%(rrf_k)s + l.rank_pos), 0.0)
+        )::double precision AS rrf_score
     FROM dense_hits d
     FULL OUTER JOIN lexical_hits l ON d.id = l.id
 )
