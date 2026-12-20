@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 
+import pytest
 from fastapi.testclient import TestClient
 
 from terracemem.api.app import create_app
 from terracemem.config import Settings
+from terracemem.db.row_mappers import as_float, as_int
 from terracemem.domain.models import (
     CandidateMemoryFact,
     ClaimWithCitations,
@@ -231,3 +234,21 @@ def test_fastapi_health_info_and_parse_preview_endpoints() -> None:
         assert preview.status_code == 200
         assert preview.json()["title"] == "Intro"
         assert len(preview.json()["chunks"]) == 1
+
+
+def test_row_mappers_decode_postgres_decimal_values() -> None:
+    score = as_float(Decimal("0.01639344262295081967"))
+    assert type(score) is float
+    assert score == pytest.approx(1.0 / 61.0)
+
+    count = as_int(Decimal("42"))
+    assert type(count) is int
+    assert count == 42
+
+    assert as_float(None, default=0.5) == 0.5
+    assert as_int(None, default=7) == 7
+
+    with pytest.raises(TypeError):
+        as_float(object())
+    with pytest.raises(TypeError):
+        as_int(object())
