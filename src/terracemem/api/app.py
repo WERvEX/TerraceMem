@@ -4,17 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+import tempfile
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
 from terracemem import __version__
+from terracemem.api.auth import (
+    enforce_tenant,
+    extract_api_key,
+    parse_api_keys,
+    resolve_tenant,
+    verify_api_key,
+)
 from terracemem.api.schemas import (
     AskRequest,
     CreateSessionRequest,
@@ -33,6 +41,7 @@ from terracemem.rag.fsm import RagRequest
 from terracemem.runtime import TerraceMemRuntime
 
 _UI_INDEX_PATH = Path(__file__).resolve().parent.parent / "ui" / "index.html"
+_PUBLIC_PATHS = frozenset({"/health", "/ui", "/docs", "/redoc", "/openapi.json"})
 
 
 def create_app(
@@ -44,6 +53,7 @@ def create_app(
     cfg = runtime.settings if runtime is not None else (settings or get_settings())
     owns_runtime = runtime is None
     rt = runtime or TerraceMemRuntime(cfg)
+    api_key_map = parse_api_keys(cfg.api_keys)
 
     mcp = create_mcp_server(runtime=rt)
     mcp_http_app = mcp.streamable_http_app(
@@ -72,6 +82,27 @@ def create_app(
         lifespan=lifespan,
     )
 
+    if api_key_map:
+
+        @app.middleware("http")
+        async def api_key_auth_middleware(
+            request: Request,
+            call_next: Callable[[Request], Awaitable[Response]],
+        ) -> Response:
+            path = request.url.path
+            if path in _PUBLIC_PATHS:
+                return await call_next(request)
+            if path.startswith("/api/v1") or path == "/mcp" or path.startswith("/mcp/"):
+                candidate = extract_api_key(request.headers)
+                principal = verify_api_key(candidate, api_key_map)
+                if principal is None:
+                    return JSONResponse(
+                        status_code=401,
+                        content={"detail": "Invalid or missing API key"},
+                    )
+                request.state.auth_principal = principal
+            return await call_next(request)
+
     @app.get("/health")
     async def health() -> dict[str, Any]:
         db_ok = await rt.db_pool.ping() if rt.db_pool is not None else False
@@ -91,6 +122,7 @@ def create_app(
             "storage_mode": rt.storage_mode,
             "lexical_backend": cfg.lexical_backend,
             "embedding_dim": cfg.embedding_dim,
+            "auth_enabled": bool(api_key_map),
             "features": {
                 "write_time_enrichment": cfg.enable_write_time_enrichment,
                 "graph_expansion": cfg.enable_graph_expansion,
@@ -126,12 +158,13 @@ def create_app(
     # ------------------------------------------------------------------
 
     @app.post("/api/v1/documents")
-    async def ingest_document(payload: DocumentIngestRequest) -> dict[str, Any]:
+    async def ingest_document(request: Request, payload: DocumentIngestRequest) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, payload.tenant_id)
         res = await rt.ingestion.ingest_text(
             payload.content,
             title=payload.title,
             external_key=payload.external_key,
-            tenant_id=payload.tenant_id,
+            tenant_id=resolved_tenant,
             namespace=payload.namespace,
             source_uri=payload.source_uri,
             effective_at=payload.effective_at,
@@ -143,16 +176,72 @@ def create_app(
         )
         return res.model_dump(mode="json")
 
+    @app.post("/api/v1/documents/upload")
+    async def upload_document(
+        request: Request,
+        file: UploadFile = File(...),
+        external_key: str | None = Form(default=None),
+        title: str | None = Form(default=None),
+        tenant_id: str = Form(default="default"),
+        namespace: str = Form(default="default"),
+        effective_at: datetime | None = Form(default=None),
+        max_chunk_tokens: int = Form(default=450, ge=64, le=4096),
+        enable_enrichment: bool | None = Form(default=None),
+        enable_graph: bool | None = Form(default=None),
+        skip_embeddings: bool = Form(default=False),
+    ) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, tenant_id)
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = await file.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > cfg.max_upload_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"File exceeds maximum allowed size of {cfg.max_upload_bytes} bytes",
+                )
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        if not data:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+
+        safe_name = Path(file.filename or "upload.md").name or "upload.md"
+        try:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                tmp_path = Path(tmpdir) / safe_name
+                tmp_path.write_bytes(data)
+                res = await rt.ingestion.ingest_file(
+                    tmp_path,
+                    external_key=external_key or safe_name,
+                    title=title,
+                    source_uri=f"upload://{safe_name}",
+                    tenant_id=resolved_tenant,
+                    namespace=namespace,
+                    effective_at=effective_at,
+                    max_chunk_tokens=max_chunk_tokens,
+                    enable_enrichment=enable_enrichment,
+                    enable_graph=enable_graph,
+                    skip_embeddings=skip_embeddings,
+                )
+        except ImportError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return res.model_dump(mode="json")
+
     @app.get("/api/v1/documents")
     async def list_documents(
+        request: Request,
         tenant_id: str = Query(default="default"),
         namespace: str = Query(default="default"),
         query: str | None = Query(default=None),
         only_latest: bool = Query(default=True),
         limit: int = Query(default=50, ge=1, le=200),
     ) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, tenant_id)
         docs = await rt.doc_repo.list_documents(
-            tenant_id=tenant_id,
+            tenant_id=resolved_tenant,
             namespace=namespace,
             query=query,
             only_latest=only_latest,
@@ -165,13 +254,15 @@ def create_app(
 
     @app.get("/api/v1/documents/{document_id}/outline")
     async def get_document_outline(
+        request: Request,
         document_id: UUID,
         tenant_id: str = Query(default="default"),
         namespace: str = Query(default="default"),
     ) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, tenant_id)
         outline = await rt.doc_repo.get_document_outline(
             document_id,
-            tenant_id=tenant_id,
+            tenant_id=resolved_tenant,
             namespace=namespace,
         )
         if outline is None:
@@ -180,13 +271,15 @@ def create_app(
 
     @app.delete("/api/v1/documents/{document_id}")
     async def delete_document(
+        request: Request,
         document_id: UUID,
         tenant_id: str = Query(default="default"),
         namespace: str = Query(default="default"),
     ) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, tenant_id)
         deleted = await rt.doc_repo.soft_delete_document(
             document_id,
-            tenant_id=tenant_id,
+            tenant_id=resolved_tenant,
             namespace=namespace,
         )
         if not deleted:
@@ -198,9 +291,10 @@ def create_app(
     # ------------------------------------------------------------------
 
     @app.post("/api/v1/search")
-    async def search_knowledge(payload: SearchRequest) -> dict[str, Any]:
+    async def search_knowledge(request: Request, payload: SearchRequest) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, payload.tenant_id)
         filt = RetrievalFilter(
-            tenant_id=payload.tenant_id,
+            tenant_id=resolved_tenant,
             namespace=payload.namespace,
             document_ids=payload.document_ids,
             section_ids=payload.section_ids,
@@ -219,10 +313,10 @@ def create_app(
         )
         return result.model_dump(mode="json")
 
-    def _to_rag_request(payload: AskRequest, *, channel: str) -> RagRequest:
+    def _to_rag_request(payload: AskRequest, *, tenant_id: str, channel: str) -> RagRequest:
         return RagRequest(
             question=payload.question,
-            tenant_id=payload.tenant_id,
+            tenant_id=tenant_id,
             namespace=payload.namespace,
             user_id=payload.user_id,
             session_id=payload.session_id,
@@ -243,12 +337,16 @@ def create_app(
         )
 
     @app.post("/api/v1/ask")
-    async def ask_knowledge(payload: AskRequest) -> dict[str, Any]:
-        response = await rt.rag.run(_to_rag_request(payload, channel="rest"))
+    async def ask_knowledge(request: Request, payload: AskRequest) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, payload.tenant_id)
+        response = await rt.rag.run(
+            _to_rag_request(payload, tenant_id=resolved_tenant, channel="rest")
+        )
         return response.model_dump(mode="json")
 
     @app.post("/api/v1/ask/stream")
-    async def ask_knowledge_stream(payload: AskRequest) -> StreamingResponse:
+    async def ask_knowledge_stream(request: Request, payload: AskRequest) -> StreamingResponse:
+        resolved_tenant = resolve_tenant(request, payload.tenant_id)
         queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
 
         async def _callback(ev_type: str, data: dict[str, Any]) -> None:
@@ -258,7 +356,7 @@ def create_app(
             async def _runner() -> None:
                 try:
                     await rt.rag.run(
-                        _to_rag_request(payload, channel="sse"),
+                        _to_rag_request(payload, tenant_id=resolved_tenant, channel="sse"),
                         event_callback=_callback,
                     )
                 except Exception as exc:
@@ -284,10 +382,12 @@ def create_app(
 
     @app.get("/api/v1/traces")
     async def list_traces(
+        request: Request,
         tenant_id: str = Query(default="default"),
         limit: int = Query(default=30, ge=1, le=100),
     ) -> dict[str, Any]:
-        traces = await rt.trace_repo.list_traces(tenant_id=tenant_id, limit=limit)
+        resolved_tenant = resolve_tenant(request, tenant_id)
+        traces = await rt.trace_repo.list_traces(tenant_id=resolved_tenant, limit=limit)
         return {
             "count": len(traces),
             "traces": [t.model_dump(mode="json") for t in traces],
@@ -295,10 +395,12 @@ def create_app(
 
     @app.get("/api/v1/traces/{trace_id}")
     async def get_trace(
+        request: Request,
         trace_id: UUID,
         tenant_id: str | None = Query(default=None),
     ) -> dict[str, Any]:
-        trace = await rt.trace_repo.get_trace(trace_id, tenant_id=tenant_id)
+        resolved_tenant = enforce_tenant(request, tenant_id, allow_none=True)
+        trace = await rt.trace_repo.get_trace(trace_id, tenant_id=resolved_tenant)
         if trace is None:
             raise HTTPException(status_code=404, detail="Trace not found")
         return trace.model_dump(mode="json")
@@ -308,10 +410,11 @@ def create_app(
     # ------------------------------------------------------------------
 
     @app.post("/api/v1/sessions")
-    async def create_session(payload: CreateSessionRequest) -> dict[str, Any]:
+    async def create_session(request: Request, payload: CreateSessionRequest) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, payload.tenant_id)
         session = await rt.memory.create_session(
             session_id=payload.session_id,
-            tenant_id=payload.tenant_id,
+            tenant_id=resolved_tenant,
             user_id=payload.user_id,
             namespace=payload.namespace,
             token_budget=payload.token_budget,
@@ -320,11 +423,12 @@ def create_app(
         return session.model_dump(mode="json")
 
     @app.post("/api/v1/memory/commit")
-    async def commit_memory(payload: MemoryCommitRequest) -> dict[str, Any]:
+    async def commit_memory(request: Request, payload: MemoryCommitRequest) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, payload.tenant_id)
         result = await rt.memory.commit_turn(
             user_id=payload.user_id,
             content=payload.content,
-            tenant_id=payload.tenant_id,
+            tenant_id=resolved_tenant,
             namespace=payload.namespace,
             session_id=payload.session_id,
             role=payload.role,
@@ -336,11 +440,12 @@ def create_app(
         return result.model_dump(mode="json")
 
     @app.post("/api/v1/memory/recall")
-    async def recall_memory(payload: MemoryRecallRequest) -> dict[str, Any]:
+    async def recall_memory(request: Request, payload: MemoryRecallRequest) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, payload.tenant_id)
         result = await rt.memory.recall(
             user_id=payload.user_id,
             query=payload.query,
-            tenant_id=payload.tenant_id,
+            tenant_id=resolved_tenant,
             namespace=payload.namespace,
             session_id=payload.session_id,
             limit=payload.limit,
@@ -349,15 +454,17 @@ def create_app(
 
     @app.get("/api/v1/memory/timeline")
     async def memory_timeline(
+        request: Request,
         user_id: str = Query(...),
         tenant_id: str = Query(default="default"),
         namespace: str = Query(default="default"),
         slot_key: str | None = Query(default=None),
         as_of: datetime | None = Query(default=None),
     ) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, tenant_id)
         result = await rt.memory.timeline(
             user_id=user_id,
-            tenant_id=tenant_id,
+            tenant_id=resolved_tenant,
             namespace=namespace,
             slot_key=slot_key,
             as_of=as_of,
@@ -365,10 +472,15 @@ def create_app(
         return result.model_dump(mode="json")
 
     @app.post("/api/v1/memory/{memory_id}/pin")
-    async def pin_memory(memory_id: UUID, payload: PinMemoryRequest) -> dict[str, Any]:
+    async def pin_memory(
+        request: Request,
+        memory_id: UUID,
+        payload: PinMemoryRequest,
+    ) -> dict[str, Any]:
+        resolved_tenant = resolve_tenant(request, payload.tenant_id)
         updated = await rt.memory.set_pinned(
             memory_id,
-            tenant_id=payload.tenant_id,
+            tenant_id=resolved_tenant,
             user_id=payload.user_id,
             is_pinned=payload.is_pinned,
         )

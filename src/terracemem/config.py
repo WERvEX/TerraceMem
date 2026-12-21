@@ -103,6 +103,18 @@ class Settings(BaseSettings):
     host: str = Field(default="0.0.0.0")
     port: int = Field(default=8000, ge=1, le=65535)
     log_level: str = Field(default="INFO")
+    api_keys: str = Field(
+        default="",
+        description=(
+            "Comma-separated API keys ('key' or 'key:tenant_id', '*' for wildcard). "
+            "Empty disables auth."
+        ),
+    )
+    max_upload_bytes: int = Field(
+        default=25 * 1024 * 1024,
+        ge=1024,
+        description="Maximum uploaded file size in bytes for /api/v1/documents/upload.",
+    )
 
 
 @lru_cache(maxsize=1)

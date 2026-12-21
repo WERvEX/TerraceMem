@@ -95,9 +95,12 @@ uv run terracemem worker
 
 # 本地 stdio 模式供 Claude Code / Codex 直接挂载
 uv run terracemem mcp --stdio
+
+# 批量入库本地文件或目录（支持 Markdown/代码及可选 Docling PDF/DOCX/PPTX/HTML）
+uv run terracemem ingest ./docs --tenant default --namespace default
 ```
 
-访问内置调试台：`http://localhost:8000/ui`。
+访问内置调试台：`http://localhost:8000/ui`。若需开启 API Key 鉴权与租户隔离，可在 `.env` 中配置 `TERRACEMEM_API_KEYS`（如 `admin-secret:*,acme-secret:acme`，留空则关闭鉴权）。
 
 Claude Code / MCP 客户端配置示例（`stdio` 或 `Streamable HTTP /mcp` 二选一）：
 
@@ -116,8 +119,9 @@ Claude Code / MCP 客户端配置示例（`stdio` 或 `Streamable HTTP /mcp` 二
 
 | 路径 | 方法 | 说明 |
 | :--- | :--- | :--- |
-| `/health` / `/api/v1/info` | `GET` | 服务健康状态、当前存储后端模式与预算/特性开关 |
+| `/health` / `/api/v1/info` | `GET` | 服务健康状态、当前存储后端模式、鉴权开关与预算/特性开关 |
 | `/api/v1/documents` | `POST` / `GET` | 版本幂等结构化入库（可选写时精炼与构图）/ 文档列表 |
+| `/api/v1/documents/upload` | `POST` | Multipart 文件上传入库（支持 MD/代码/Docling 文档，受大小上限保护） |
 | `/api/v1/documents/{id}/outline` | `GET` | 查看层级章节目录、摘要与关键词 |
 | `/api/v1/documents/{id}` | `DELETE` | 软删除文档及历史版本（零泄漏） |
 | `/api/v1/search` | `POST` | 混合检索（`hybrid` / `dense_only` / `lexical_only` + 2-hop + 精排） |
@@ -128,7 +132,7 @@ Claude Code / MCP 客户端配置示例（`stdio` 或 `Streamable HTTP /mcp` 二
 | `/api/v1/memory/timeline` | `GET` | 双时态历史与 `as_of` 时间旅行审计 |
 | `/api/v1/memory/{id}/pin` | `POST` | 锁定/解锁 L3 核心记忆防止隐式覆写 |
 | `/mcp` | Streamable HTTP | 暴露 `kb_browse_outline`, `kb_search`, `kb_ask`, `memory_recall`, `memory_commit`, `memory_timeline` |
-| `/ui` | `GET` | 内置 4 面板开发者调试看板 |
+| `/ui` | `GET` | 内置 4 面板开发者调试看板（含 API Key 输入框与文件上传） |
 
 ---
 

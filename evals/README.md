@@ -1,9 +1,9 @@
 # TerraceMem Offline Evaluation Suite
 
-本目录包含两套可复现离线评测脚本，均支持无外网确定性 `--dry-run` 基线与配置 API Key 后的 `--live` 在线评测：
+本目录包含两套可复现离线评测脚本，均支持无外网确定性 `--dry-run` 基线、零成本全链路模拟 `--simulate` 与配置 API Key 后的 `--live` 在线评测：
 
-1. **`evals/rag_ablation.py`**：基于 `evals/datasets/tech_docs_hardset.json`（30 题中英文技术文档、多版本覆盖、报错码、表格与 10 道无答案拒答题）或自定义数据集，执行 `B0`–`B5` 及 `B_kw_only` 共 7 组消融对照。
-2. **`evals/memory_benchmark.py`**：执行 `M0`（Sliding Window）、`M1`（Full Context）、`M2`（Flat Vector）与 `M3`（TerraceMem 双时态分层记忆）对比评测，支持内置双时态基准或通过 `--longmemeval-path` 传入 LongMemEval-S (`longmemeval_s_cleaned.json`)。
+1. **`evals/rag_ablation.py`**：支持 `tech_docs_hardset`、`RGB` 与 `MultiHop-RAG` 三类数据格式（`--format auto|hardset|rgb|multihop`），执行 `B0`–`B5` 及 `B_kw_only` 共 7 组消融对照，并输出 `Faithfulness` 与 `avg_query_tokens` 指标。
+2. **`evals/memory_benchmark.py`**：执行 `M0`（Sliding Window）、`M1`（Full Context）、`M2`（Flat Vector）与 `M3`（TerraceMem 双时态分层记忆）对比评测，支持内置双时态基准与 LongMemEval-S (`--longmemeval-path`，含真实 `haystack_dates` 解析与 `--stratified` 分层抽样)，在线/模拟模式使用统一 Embedding + L2/L3 上下文 + LLM 作答与裁判。
 
 ---
 
@@ -11,14 +11,20 @@
 
 ```bash
 # 1) 7 组 RAG 消融（确定性离线 dry-run 基线，产物输出至 evals/reports/）
-uv run python evals/rag_ablation.py --dry-run
+uv run python -m evals.rag_ablation --dry-run
 
-# 2) 4 组记忆基线对比（确定性离线 dry-run）
-uv run python evals/memory_benchmark.py --dry-run
+# 2) 零 API 成本模拟 live 评测（hardset / RGB / MultiHop-RAG / LongMemEval-S）
+uv run python -m evals.rag_ablation --simulate --configs B2,B5
+uv run python -m evals.rag_ablation --simulate --format rgb --configs B2,B5
+uv run python -m evals.rag_ablation --simulate --format multihop --configs B2,B5
+uv run python -m evals.memory_benchmark --simulate --limit 12 --stratified
 
-# 3) 配置好 .env 中的 OpenAI 兼容 LLM/Embedding API 后运行在线评测：
-uv run python evals/rag_ablation.py --live
-uv run python evals/memory_benchmark.py --live --longmemeval-path evals/datasets/raw/longmemeval_s_cleaned.json
+# 3) 4 组记忆基线对比（确定性离线 dry-run）
+uv run python -m evals.memory_benchmark --dry-run
+
+# 4) 配置好 .env 中的 OpenAI 兼容 LLM/Embedding API 后运行在线评测：
+uv run python -m evals.rag_ablation --live --format auto --dataset evals/datasets/tech_docs_hardset.json
+uv run python -m evals.memory_benchmark --live --limit 80 --stratified --longmemeval-path evals/datasets/raw/longmemeval_s_cleaned.json
 ```
 
 ---

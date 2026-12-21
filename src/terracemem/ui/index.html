@@ -181,7 +181,10 @@
       <span id="status-badge" class="badge">Connecting...</span>
       <span id="mode-badge" class="badge info">...</span>
     </div>
-    <div class="muted">Unified PostgreSQL · Agentic RAG · Bi-temporal Tiered Memory</div>
+    <div class="row" style="align-items:center;gap:10px;">
+      <input id="api-key-input" type="password" placeholder="API Key (optional)" style="min-width:170px;padding:4px 8px;" onchange="saveApiKey(this.value)" />
+      <span class="muted">Unified PostgreSQL · Agentic RAG · Bi-temporal Tiered Memory</span>
+    </div>
   </header>
 
   <main>
@@ -226,6 +229,10 @@ Valid time (`valid_from`, `valid_to`) and transaction time (`recorded_at`, `inva
             </label>
             <button class="primary" onclick="ingestDoc()">Ingest Document</button>
             <button class="secondary" onclick="loadDocs()">Refresh List</button>
+          </div>
+          <div class="row" style="margin-top:8px;align-items:center;">
+            <input type="file" id="ing-file" accept=".md,.markdown,.txt,.rst,.py,.ts,.sql,.pdf,.docx,.pptx,.html,.htm" style="min-width:220px;" />
+            <button class="secondary" onclick="uploadDocFile()">Upload File</button>
           </div>
           <pre id="ing-result">Ready to ingest.</pre>
         </div>
@@ -361,6 +368,30 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
   </main>
 
   <script>
+    const API_KEY_STORAGE = 'terracemem_api_key';
+
+    function getApiKey() {
+      return sessionStorage.getItem(API_KEY_STORAGE) || '';
+    }
+
+    function saveApiKey(val) {
+      const cleaned = (val || '').trim();
+      if (cleaned) {
+        sessionStorage.setItem(API_KEY_STORAGE, cleaned);
+      } else {
+        sessionStorage.removeItem(API_KEY_STORAGE);
+      }
+      loadInfo();
+      loadDocs();
+    }
+
+    async function apiFetch(url, opts = {}) {
+      const headers = new Headers(opts.headers || {});
+      const key = getApiKey();
+      if (key) headers.set('X-API-Key', key);
+      return fetch(url, { ...opts, headers });
+    }
+
     function esc(str) {
       return String(str ?? '')
         .replace(/&/g, '&amp;')
@@ -380,9 +411,13 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
 
     async function loadInfo() {
       try {
-        const res = await fetch('/api/v1/info');
+        const res = await apiFetch('/api/v1/info');
         const data = await res.json();
         document.getElementById('engine-info').textContent = JSON.stringify(data, null, 2);
+        if (!res.ok) {
+          document.getElementById('status-badge').textContent = `HTTP ${res.status}`;
+          return;
+        }
         document.getElementById('status-badge').textContent = `Online v${data.version}`;
         document.getElementById('mode-badge').textContent = `Storage: ${data.storage_mode}`;
       } catch (err) {
@@ -396,7 +431,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
       const out = document.getElementById('parse-output');
       out.textContent = 'Parsing...';
       try {
-        const res = await fetch('/api/v1/parse-preview', {
+        const res = await apiFetch('/api/v1/parse-preview', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ title: 'Demo Doc', markdown: md, max_chunk_tokens: 200 })
@@ -418,7 +453,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
       };
       const out = document.getElementById('ing-result');
       out.textContent = 'Ingesting...';
-      const res = await fetch('/api/v1/documents', {
+      const res = await apiFetch('/api/v1/documents', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -427,10 +462,28 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
       await loadDocs();
     }
 
+    async function uploadDocFile() {
+      const input = document.getElementById('ing-file');
+      const out = document.getElementById('ing-result');
+      if (!input.files || input.files.length === 0) {
+        out.textContent = 'Please select a file first.';
+        return;
+      }
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      fd.append('tenant_id', document.getElementById('ing-tenant').value || 'default');
+      fd.append('namespace', document.getElementById('ing-ns').value || 'default');
+      fd.append('enable_enrichment', String(document.getElementById('ing-enrich').checked));
+      out.textContent = 'Uploading...';
+      const res = await apiFetch('/api/v1/documents/upload', { method: 'POST', body: fd });
+      out.textContent = JSON.stringify(await res.json(), null, 2);
+      await loadDocs();
+    }
+
     async function loadDocs() {
       const tenant = encodeURIComponent(document.getElementById('ing-tenant').value || 'default');
       const ns = encodeURIComponent(document.getElementById('ing-ns').value || 'default');
-      const res = await fetch(`/api/v1/documents?tenant_id=${tenant}&namespace=${ns}`);
+      const res = await apiFetch(`/api/v1/documents?tenant_id=${tenant}&namespace=${ns}`);
       const data = await res.json();
       const el = document.getElementById('doc-list');
       if (!data.documents || data.documents.length === 0) {
@@ -452,14 +505,14 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
     async function loadOutline(docId) {
       const tenant = encodeURIComponent(document.getElementById('ing-tenant').value || 'default');
       const ns = encodeURIComponent(document.getElementById('ing-ns').value || 'default');
-      const res = await fetch(`/api/v1/documents/${docId}/outline?tenant_id=${tenant}&namespace=${ns}`);
+      const res = await apiFetch(`/api/v1/documents/${docId}/outline?tenant_id=${tenant}&namespace=${ns}`);
       document.getElementById('doc-outline').textContent = JSON.stringify(await res.json(), null, 2);
     }
 
     async function deleteDoc(docId) {
       const tenant = encodeURIComponent(document.getElementById('ing-tenant').value || 'default');
       const ns = encodeURIComponent(document.getElementById('ing-ns').value || 'default');
-      await fetch(`/api/v1/documents/${docId}?tenant_id=${tenant}&namespace=${ns}`, { method: 'DELETE' });
+      await apiFetch(`/api/v1/documents/${docId}?tenant_id=${tenant}&namespace=${ns}`, { method: 'DELETE' });
       await loadDocs();
     }
 
@@ -479,7 +532,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
         enable_crag: document.getElementById('rag-crag').checked
       };
 
-      const res = await fetch('/api/v1/ask/stream', {
+      const res = await apiFetch('/api/v1/ask/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -533,7 +586,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
 
     async function loadTraces() {
       const tenant = encodeURIComponent(document.getElementById('rag-tenant').value || 'default');
-      const res = await fetch(`/api/v1/traces?tenant_id=${tenant}&limit=20`);
+      const res = await apiFetch(`/api/v1/traces?tenant_id=${tenant}&limit=20`);
       const data = await res.json();
       const el = document.getElementById('trace-list');
       if (!data.traces || data.traces.length === 0) {
@@ -552,7 +605,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
     }
 
     async function loadTraceDetail(traceId) {
-      const res = await fetch(`/api/v1/traces/${traceId}`);
+      const res = await apiFetch(`/api/v1/traces/${traceId}`);
       const t = await res.json();
       const wf = document.getElementById('trace-waterfall');
       const pre = document.getElementById('trace-detail');
@@ -580,7 +633,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
         is_pinned: document.getElementById('mem-pin').checked,
         sync_extract: true
       };
-      const res = await fetch('/api/v1/memory/commit', {
+      const res = await apiFetch('/api/v1/memory/commit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -596,7 +649,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
         namespace: document.getElementById('mem-ns').value || 'default',
         query: document.getElementById('mem-recall-q').value
       };
-      const res = await fetch('/api/v1/memory/recall', {
+      const res = await apiFetch('/api/v1/memory/recall', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -614,7 +667,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
       if (slot) url += `&slot_key=${encodeURIComponent(slot)}`;
       if (asof) url += `&as_of=${encodeURIComponent(asof)}`;
 
-      const res = await fetch(url);
+      const res = await apiFetch(url);
       const data = await res.json();
       const activeEl = document.getElementById('tl-active');
       const histEl = document.getElementById('tl-history');
@@ -642,7 +695,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
     }
 
     async function togglePin(memoryId, nextPin) {
-      await fetch(`/api/v1/memory/${memoryId}/pin`, {
+      await apiFetch(`/api/v1/memory/${memoryId}/pin`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -674,7 +727,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
     }
 
     async function loadEvalReports() {
-      const res = await fetch('/api/v1/eval-reports');
+      const res = await apiFetch('/api/v1/eval-reports');
       const data = await res.json();
       const el = document.getElementById('eval-container');
       if (!data.reports || data.reports.length === 0) {
@@ -690,6 +743,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
               <td>${(r.recall_at_5 * 100).toFixed(1)}%</td>
               <td>${(r.mrr_at_10 * 100).toFixed(1)}%</td>
               <td>${(r.citation_validity * 100).toFixed(1)}%</td>
+              <td>${r.faithfulness != null ? (r.faithfulness * 100).toFixed(1) + '%' : '—'}</td>
               <td>${(r.abstention_f1 * 100).toFixed(1)}%</td>
               <td>${(r.false_answer_rate * 100).toFixed(1)}%</td>
               <td>${esc(r.p95_latency_ms)} ms</td>
@@ -700,7 +754,7 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
               <h3>RAG Ablation — ${esc(rep.filename)} (${esc(rep.mode)})</h3>
               ${renderSvgBars(results, 'config', 'recall_at_5', '#38bdf8')}
               <table>
-                <thead><tr><th>Config</th><th>Recall@5</th><th>MRR@10</th><th>Citation Validity</th><th>Abstention F1</th><th>FAR (lower=better)</th><th>P95 ms</th></tr></thead>
+                <thead><tr><th>Config</th><th>Recall@5</th><th>MRR@10</th><th>Citation Validity</th><th>Faithfulness</th><th>Abstention F1</th><th>FAR (lower=better)</th><th>P95 ms</th></tr></thead>
                 <tbody>${tableRows}</tbody>
               </table>
             </div>
@@ -732,6 +786,8 @@ SET LOCAL hnsw.iterative_scan = 'relaxed_order';
       }).join('');
     }
 
+    const savedKey = getApiKey();
+    if (savedKey) document.getElementById('api-key-input').value = savedKey;
     loadInfo();
     loadDocs();
   </script>

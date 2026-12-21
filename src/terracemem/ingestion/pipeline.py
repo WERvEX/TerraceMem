@@ -76,10 +76,13 @@ class IngestionService:
         path: Path,
         *,
         external_key: str | None = None,
+        title: str | None = None,
+        source_uri: str | None = None,
         tenant_id: str = "default",
         namespace: str = "default",
         effective_at: datetime | None = None,
         max_chunk_tokens: int = 450,
+        metadata: dict[str, Any] | None = None,
         enable_enrichment: bool | None = None,
         enable_graph: bool | None = None,
         skip_embeddings: bool = False,
@@ -89,6 +92,15 @@ class IngestionService:
             external_key=external_key,
             max_chunk_tokens=max_chunk_tokens,
         )
+        updates: dict[str, Any] = {}
+        if title is not None:
+            updates["title"] = title
+        if source_uri is not None:
+            updates["source_uri"] = source_uri
+        if metadata is not None:
+            updates["metadata"] = {**parsed.metadata, **metadata}
+        if updates:
+            parsed = parsed.model_copy(update=updates)
         return await self.ingest_parsed(
             parsed,
             tenant_id=tenant_id,
